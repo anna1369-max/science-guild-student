@@ -533,7 +533,8 @@
                                     {SHOP_ITEMS.filter(item => item.type === 'consumable' || item.type === 'passive' || item.type === 'special').map(item => {
                                         const canAfford = buyer.gold >= item.cost;
                                         const isWrongJob = item.job && buyer.job !== item.job;
-                                        const disabled = !canAfford || isWrongJob;
+                                        const hasTicket = item.id === 'i_job' && (buyer.inventory || []).some(i => i.id === 'i_job');
+ const disabled = !canAfford || isWrongJob || hasTicket;
                                         
                                         let itemBg = 'bg-guild-dark/50 hover:bg-guild-dark';
                                         let titleColor = 'text-guild-paper';
@@ -561,7 +562,7 @@
                                                     <p className="text-xs text-gray-400 mb-4 flex-grow z-10 leading-relaxed">{item.desc}</p>
                                                     {item.job && <div className="text-xs font-bold text-blue-400 mb-3 z-10"><i className="fa-solid fa-circle-exclamation mr-1"></i>限定職業: {item.job}</div>}
                                                     <button onClick={() => onBuy(buyer.id, item)} disabled={disabled} className={`mt-auto w-full py-2 rounded font-bold transition flex items-center justify-center gap-2 z-10 ${disabled ? 'bg-gray-800 text-gray-500 cursor-not-allowed' : (item.type === 'special' ? 'bg-purple-600 text-white hover:bg-purple-500 shadow-[0_0_10px_rgba(168,85,247,0.5)]' : 'bg-guild-gold text-guild-dark hover:bg-yellow-400 hover:scale-[1.02]')}`}>
-                                                        {isWrongJob ? <><i className="fa-solid fa-ban"></i> 職業不符</> : !canAfford ? <><i className="fa-solid fa-lock"></i> 金幣不足</> : <><i className="fa-solid fa-cart-shopping"></i> 購買</>}
+                                                        {isWrongJob ? <><i className="fa-solid fa-ban"></i> 職業不符</> : hasTicket ? <><i className="fa-solid fa-box"></i> 已持有，請到背包使用</> : !canAfford ? <><i className="fa-solid fa-lock"></i> 金幣不足</> : <><i className="fa-solid fa-cart-shopping"></i> 購買（放入背包）</>}
                                                     </button>
                                                 </div>
                                             </div>
@@ -574,7 +575,8 @@
                                     {SHOP_ITEMS.filter(item => item.type === 'equipment').map(item => {
                                         const canAfford = buyer.gold >= item.cost;
                                         const isWrongJob = item.job && buyer.job !== item.job;
-                                        const disabled = !canAfford || isWrongJob;
+                                        const blockedWeapon = !isWrongJob && weaponTier(item) <= bestWeaponTier(buyer, item.job);
+ const disabled = !canAfford || isWrongJob || blockedWeapon;
                                         
                                         // 判斷 T2 武器賦予藍色史詩光芒
                                         let itemBg = 'bg-guild-dark/50 hover:bg-guild-dark';
@@ -603,7 +605,7 @@
                                                     <p className="text-xs text-gray-400 mb-4 flex-grow z-10 leading-relaxed">{item.desc}</p>
                                                     {item.job && <div className="text-xs font-bold text-blue-400 mb-3 z-10"><i className="fa-solid fa-circle-exclamation mr-1"></i>限定職業: {item.job}</div>}
                                                     <button onClick={() => onBuy(buyer.id, item)} disabled={disabled} className={`mt-auto w-full py-2 rounded font-bold transition flex items-center justify-center gap-2 z-10 ${disabled ? 'bg-gray-800 text-gray-500 cursor-not-allowed' : (item.id.includes('w2_') ? 'bg-blue-700 text-white hover:bg-blue-600 shadow-[0_0_10px_rgba(59,130,246,0.5)]' : 'bg-guild-gold text-guild-dark hover:bg-yellow-400 hover:scale-[1.02]')}`}>
-                                                        {isWrongJob ? <><i className="fa-solid fa-ban"></i> 職業不符</> : !canAfford ? <><i className="fa-solid fa-lock"></i> 金幣不足</> : <><i className="fa-solid fa-khanda"></i> 裝備</>}
+                                                        {isWrongJob ? <><i className="fa-solid fa-ban"></i> 職業不符</> : blockedWeapon ? <><i className="fa-solid fa-check"></i> 已有同級或更好的武器</> : !canAfford ? <><i className="fa-solid fa-lock"></i> 金幣不足</> : <><i className="fa-solid fa-cart-shopping"></i> 購買（放入背包）</>}
                                                     </button>
                                                 </div>
                                             </div>
@@ -646,6 +648,11 @@
                 </div>
             );
         };
+
+        // ★ 背包／武器規則輔助函式
+        const weaponTier = (w) => parseInt(((w && w.id) || '').charAt(1)) || 0; // w1_ → 1、w2_ → 2
+        const bestWeaponTier = (s, job) => Math.max(0, ...[s.equipment, ...(s.inventory || [])].filter(w => w && w.type === 'equipment' && w.job === job).map(weaponTier));
+        const slimItem = (item) => JSON.parse(JSON.stringify(item)); // 去掉 effect 函式，才能存進雲端
 
         const APP_ID = typeof __app_id !== 'undefined' ? __app_id : 'science-guild';
         const FIREBASE_CONFIG = {
@@ -754,52 +761,82 @@
                 if (ok) { setEditing(false); setNotice('✅ 造型已儲存！回到學校的公會畫面就會看到新造型。'); }
             };
 
-            // 購買：只收道具編號，價格、等級、職業、是否已擁有，一律在交易內用最新資料重新檢查
+            // 購買：道具一律先放進背包（外框直接解鎖）。價格、等級、職業、是否已擁有，都在交易內用最新資料重新檢查
             const buyItem = async (studentId, shopItem) => {
                 const item = SHOP_ITEMS.find(i => i.id === shopItem.id);
-                const now = data.students.find(s => s.id === session.id);
-                if (!item || !now) return;
-                if (item.id === 'i_job') {
-                    if (now.level < 5) return alert('等級不足 5 級，公會不受理您的轉職申請！請繼續努力。');
-                    if (now.gold < item.cost) return alert('金幣不足！');
-                    setJobPick(true);
-                    return;
-                }
-                const ok = await mutateStudent((cur, list) => {
+                if (!item) return;
+                const ok = await mutateStudent(cur => {
                     if (cur.gold < item.cost) throw new Error('金幣不足！');
-                    let s = { ...cur, gold: cur.gold - item.cost, avatar: { ...(cur.avatar || {}) } };
+                    let s = { ...cur, gold: cur.gold - item.cost, inventory: [...(cur.inventory || [])], avatar: { ...(cur.avatar || {}) } };
                     let msg;
-                    if (item.type === 'consumable') {
-                        const syn = getGroupSynergy(cur.groupId, list);
-                        s = item.effect(s, cur.maxHp + syn.hpBonus);
-                        msg = `🧪 ${cur.name} 使用了 ${item.name}。`;
-                    } else if (item.type === 'equipment') {
-                        if (item.job !== cur.job) throw new Error('職業不符，無法裝備！');
-                        s.equipment = JSON.parse(JSON.stringify(item));
-                        msg = `⚔️ ${cur.name} 裝備了 ${item.name}。`;
-                    } else if (item.type === 'frame') {
+                    if (item.id === 'i_job') {
+                        if (cur.level < 5) throw new Error('等級不足 5 級，公會不受理您的轉職申請！');
+                        if (s.inventory.some(i => i.id === 'i_job')) throw new Error('你已經持有一張轉職憑證，請先到背包使用！');
+                    }
+                    if (item.type === 'equipment') {
+                        if (item.job !== cur.job) throw new Error('職業不符，無法購買！');
+                        if (weaponTier(item) <= bestWeaponTier(cur, item.job)) throw new Error('你已經擁有同等級或更好的武器，不需要重複購買！');
+                    }
+                    if (item.type === 'frame') {
                         const un = s.avatar.unlockedFrames || ['border-gray-500'];
                         if (un.includes(item.value)) throw new Error('這個外框已經解鎖過了！');
                         s.avatar.unlockedFrames = [...un, item.value];
                         s.avatar.frameClass = item.value;
                         msg = `👑 ${cur.name} 購買並裝備了高階外框：${item.name}。`;
                     } else {
-                        s.inventory = [...(cur.inventory || []), JSON.parse(JSON.stringify(item))];
-                        msg = `🛍️ ${cur.name} 購買了 ${item.name}。`;
+                        s.inventory.push(slimItem(item));
+                        msg = `🛍️ ${cur.name} 購買了 ${item.name}，已放入背包。`;
                     }
                     return { student: s, msg };
                 });
-                if (ok) setNotice('✅ 購買完成！');
+                if (ok) setNotice(item.type === 'frame' ? '✅ 外框已解鎖並裝備！' : '✅ 購買完成！已放入背包，可在主畫面使用。');
             };
 
-            // 轉職：選好職業才一次扣款＋轉職，不會出現「金幣扣了卻沒轉成」
+            // 從背包使用／裝備
+            const useItem = async (owned) => {
+                if (owned.id === 'i_job') {
+                    const now = data.students.find(s => s.id === session.id);
+                    if (now && now.level < 5) return alert('等級不足 5 級，無法轉職！');
+                    setJobPick(true);
+                    return;
+                }
+                if (owned.type === 'passive') return alert('復活十字章會在陣亡時自動使用。');
+                const ok = await mutateStudent((cur, list) => {
+                    const i = (cur.inventory || []).findIndex(x => x.id === owned.id);
+                    if (i < 0) throw new Error('背包裡找不到這個道具');
+                    const def = SHOP_ITEMS.find(x => x.id === owned.id) || owned;
+                    let s = { ...cur, inventory: [...cur.inventory] };
+                    let msg;
+                    if (owned.type === 'consumable') {
+                        const effMax = cur.maxHp + getGroupSynergy(cur.groupId, list).hpBonus;
+                        if (cur.hp >= effMax) throw new Error('生命值已滿，不需要使用！');
+                        s.inventory.splice(i, 1);
+                        s = def.effect(s, effMax);
+                        msg = `🧪 ${cur.name} 使用了 ${owned.name}。`;
+                    } else if (owned.type === 'equipment') {
+                        if (def.job !== cur.job) throw new Error('職業不符，無法裝備！');
+                        s.inventory.splice(i, 1);
+                        if (cur.equipment) s.inventory.push(slimItem(cur.equipment));
+                        s.equipment = slimItem(def);
+                        msg = `⚔️ ${cur.name} 裝備了 ${owned.name}。`;
+                    } else throw new Error('這個道具無法使用');
+                    return { student: s, msg };
+                });
+                if (ok) setNotice('✅ 已完成！');
+            };
+
+            // 轉職：選好職業才消耗背包裡的憑證；沒選（取消、重新整理）憑證都還在
             const confirmJob = async (job) => {
-                const cost = SHOP_ITEMS.find(i => i.id === 'i_job').cost;
                 const ok = await mutateStudent(cur => {
+                    const t = (cur.inventory || []).findIndex(i => i.id === 'i_job');
+                    if (t < 0) throw new Error('背包裡沒有轉職憑證！');
                     if (cur.level < 5) throw new Error('等級不足 5 級');
-                    if (cur.gold < cost) throw new Error('金幣不足！');
                     if (cur.job === job) throw new Error('你目前已經是這個職業了');
-                    return { student: { ...cur, gold: cur.gold - cost, job }, msg: `🎉 ${cur.name} 花費 ${cost} G 購買皇家轉職憑證，成功轉職為【${job}】！` };
+                    const inv = [...cur.inventory]; inv.splice(t, 1);
+                    let s = { ...cur, inventory: inv, job };
+                    const had = !!cur.equipment;
+                    if (had) { s.inventory.push(slimItem(cur.equipment)); s.equipment = null; }
+                    return { student: s, msg: `🎉 ${cur.name} 成功轉職為【${job}】！${had ? '舊武器已放回背包。' : ''}` };
                 });
                 if (ok) { setJobPick(false); setNotice(`🎉 轉職成功：${job}`); }
             };
@@ -818,7 +855,17 @@
                             <div className="flex justify-center mb-4"><AvatarDisplay student={student} size="w-32 h-32" previewPending={true} /></div>
                             <h2 className="text-2xl font-bold text-guild-gold">{me.name}</h2>
                             <p className="text-gray-400 text-sm mb-2">{cls ? cls.name : ''} ・ Lv.{me.level} ・ {me.job}</p>
-                            <p className="text-yellow-400 font-bold mb-6"><i className="fa-solid fa-coins mr-1"></i>{me.gold} G</p>
+                            <p className="text-yellow-400 font-bold mb-3"><i className="fa-solid fa-coins mr-1"></i>{me.gold} G</p>
+                            <div className="text-left bg-guild-dark/60 border border-gray-700 rounded-lg p-3 mb-6 space-y-2">
+                                <p className="text-xs text-gray-400">當前武器：<span className="text-blue-300 font-bold">{student.equipment ? student.equipment.name : '尚無裝備'}</span></p>
+                                <p className="text-xs text-gray-400">背包道具</p>
+                                {(student.inventory || []).length === 0 ? <p className="text-gray-500 text-sm">背包空空如也</p> : student.inventory.map((it, idx) => (
+                                    <div key={idx} className="flex items-center justify-between gap-2 bg-gray-800 text-gray-300 px-3 py-2 rounded text-sm">
+                                        <span><i className="fa-solid fa-box mr-2"></i>{it.name}</span>
+                                        {it.type === 'passive' ? <span className="text-xs text-gray-500">陣亡時自動使用</span> : <button onClick={() => useItem(it)} disabled={busy} className="px-3 py-1 bg-guild-gold text-guild-dark font-bold rounded text-xs hover:bg-yellow-400">{it.type === 'equipment' ? '裝備' : '使用'}</button>}
+                                    </div>
+                                ))}
+                            </div>
                             {notice && <p className="text-green-400 text-sm mb-4">{notice}</p>}
                             {av.customImageStatus === 'pending' && <p className="text-yellow-400 text-xs mb-4">自訂頭像等待老師審核中</p>}
                             <button onClick={() => { setNotice(''); setShopOpen(true); }} className="w-full py-4 mb-3 bg-blue-800 hover:bg-blue-700 border border-blue-500 text-white font-bold rounded-lg text-lg"><i className="fa-solid fa-store mr-2"></i>道具與武器商行</button>
@@ -830,7 +877,7 @@
                             <div className="fixed inset-0 bg-black/80 flex p-4 z-[60] overflow-y-auto">
                                 <div className="panel p-6 max-w-5xl w-full text-center border-guild-gold shadow-[0_0_40px_rgba(197,159,68,0.4)] m-auto">
                                     <h2 className="text-3xl font-bold text-guild-gold mb-2">📜 選擇你的新職業</h2>
-                                    <p className="mb-6 text-gray-300">按下職業後才會扣除 {SHOP_ITEMS.find(i => i.id === 'i_job').cost} G 並完成轉職。</p>
+                                    <p className="mb-6 text-gray-300">選定職業後，才會消耗背包裡的轉職憑證；正在裝備的武器會放回背包。</p>
                                     <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                                         {['戰士', '法師', '遊俠', '刺客', '牧師'].map(job => (
                                             <button key={job} disabled={job === me.job || busy} onClick={() => confirmJob(job)} className={`panel p-4 flex flex-col items-center gap-3 transition ${job === me.job ? 'opacity-40 cursor-not-allowed' : 'bg-guild-dark/50 hover:bg-guild-dark hover:border-guild-gold'}`}>
@@ -840,7 +887,7 @@
                                             </button>
                                         ))}
                                     </div>
-                                    <button onClick={() => !busy && setJobPick(false)} className="mt-6 text-gray-400 hover:text-white">取消</button>
+                                    <button onClick={() => !busy && setJobPick(false)} className="mt-6 text-gray-400 hover:text-white">稍後再說（憑證保留在背包）</button>
                                 </div>
                             </div>
                         )}
